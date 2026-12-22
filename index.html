@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>日々帳</title>
+<meta name="description" content="同じ日を重ねて読む、自分だけの日記帳">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f5f4" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#14191a" media="(prefers-color-scheme:dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="日々帳">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/180.png">
+<link rel="icon" href="icons/192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view"></main>
+<button id="write" aria-label="日記を書く">書く</button>
+<nav>
+  <button data-tab="day">日記</button><button data-tab="cal">カレンダー</button><button data-tab="find">検索</button><button data-tab="set">設定</button>
+</nav>
+<dialog id="edit"></dialog>
+<dialog id="show"></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
