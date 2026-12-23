@@ -6,6 +6,7 @@
 const KEY = '__KEY__';
 const TZ = 'Asia/Tokyo';
 const FOLDER = '日々帳データ';
+const CODE_VERSION = 2;
 
 /** 最初に一度だけ実行（権限の許可とフォルダ作成） */
 function setup() {
@@ -18,6 +19,7 @@ function setup() {
 function doGet() { return ContentService.createTextOutput('日々帳は動いています。'); }
 
 function doPost(e) {
+  if (e.parameter && e.parameter.add) return fromShortcut_(e);
   let out;
   try {
     const q = JSON.parse(e.postData.contents);
@@ -29,7 +31,7 @@ function doPost(e) {
 }
 
 const ACTIONS = {
-  ping: () => ({ rev: rev_() }),
+  ping: () => ({ rev: rev_(), v: CODE_VERSION }),
 
   // 日記の送信。別の端末が先に書き換えていた場合は、両方を残す。
   push: q => locked_(() => {
@@ -72,6 +74,22 @@ const ACTIONS = {
   getArchive: q => get_('取り込んだ日記', name_(q.name)),
   listArchives: () => { const r = [], it = folder_('取り込んだ日記').getFiles(); while (it.hasNext()) r.push(it.next().getName()); return r.sort(); },
 
+  // ショートカットから届いた写真（受け取り箱）
+  listInbox: () => { const r = [], it = folder_(INBOX).getFiles(); while (it.hasNext()) r.push(it.next().getName()); return r.filter(n => /^s-\d{8}-[0-9a-f]+\.\w+$/.test(n)).sort(); },
+  // 2台が同時に同じ写真を貼らないよう、先に取った端末だけに渡す（10分で無効）
+  claimInbox: q => locked_(() => {
+    const p = PropertiesService.getScriptProperties(), k = 'claim_' + name_(q.name), c = (p.getProperty(k) || '').split('|');
+    if (c[1] && c[0] !== q.dev && Date.now() - Number(c[1]) < 6e5) return null;
+    const d = get_(INBOX, q.name); if (d) p.setProperty(k, q.dev + '|' + Date.now());
+    return d;
+  }),
+  doneInbox: q => {
+    const f = find_(INBOX, name_(q.name));
+    if (f) { if (q.keep) { f.setName(q.name.replace(/(\.\w+)$/, '-orig$1')); f.moveTo(folder_('写真と動画')); } else f.setTrashed(true); }
+    PropertiesService.getScriptProperties().deleteProperty('claim_' + q.name);
+    return true;
+  },
+
   calendars: () => CalendarApp.getAllCalendars().map(c => ({ id: c.getId(), name: c.getName(), color: c.getColor(), on: c.isSelected() })),
 
   // ranges: [['2026-12-23','2026-12-23'], ...]
@@ -100,6 +118,35 @@ const ACTIONS = {
     return [pick('administrative_area_level_1'), pick('locality'), pick('sublocality_level_1') || pick('sublocality_level_2')].filter((s, i, a) => s && a.indexOf(s) === i).join(' ');
   }
 };
+
+const INBOX = '受け取り箱';
+const hex_ = b => b.map(x => ('0' + (x & 255).toString(16)).slice(-2)).join('');
+
+/** iPhoneのショートカットから写真を1枚受け取る。この鍵では写真を入れることしかできない。 */
+function fromShortcut_(e) {
+  let msg;
+  try {
+    if (KEY.length < 32 || e.parameter.add !== hex_(Utilities.computeHmacSha256Signature('shortcut', KEY))) throw new Error('URLが正しくありません');
+    const q = JSON.parse(e.postData.contents), m = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/.exec(q.date || '');
+    if (q.date && !m) throw new Error('日付は 2026-12-23 の形にしてください');
+    const day = m ? m[1] + ('0' + m[2]).slice(-2) + ('0' + m[3]).slice(-2) : Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
+    const s = String(q.photo || '').replace(/^data:[^,]*,/, '').replace(/\s/g, '');
+    if (!s) throw new Error('写真が入っていません');
+    if (s.length > 40e6) throw new Error('写真が大きすぎます（30MBまで）');
+    const b = Utilities.base64Decode(s), at = i => b[i] & 255;
+    const t = at(0) === 0xff && at(1) === 0xd8 ? ['jpg', 'image/jpeg'] : at(0) === 0x89 && at(1) === 0x50 ? ['png', 'image/png'] : at(4) === 0x66 && at(5) === 0x74 && at(6) === 0x79 && at(7) === 0x70 ? ['heic', 'image/heic'] : null;
+    if (!t) throw new Error('写真として読めません');
+    const id = 's-' + day + '-' + hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, b));
+    msg = locked_(() => {
+      if (find_(INBOX, id + '.' + t[0]) || find_('写真と動画', id + '-orig.' + t[0])) return 'この写真はもう入っています';
+      let n = 0; const it = folder_(INBOX).getFiles(); while (it.hasNext()) if (it.next().getName().indexOf('s-' + day) === 0) n++;
+      if (n >= 20) throw new Error('この日の写真がたまっています。日々帳を一度開いてください');
+      folder_(INBOX).createFile(Utilities.newBlob(b, t[1], id + '.' + t[0]));
+      return '写真を送りました（' + day.slice(4, 6) + '/' + day.slice(6) + '）';
+    });
+  } catch (err) { msg = '送れませんでした：' + (err.message || err); }
+  return ContentService.createTextOutput(msg);
+}
 
 function locked_(fn) { const l = LockService.getScriptLock(); l.waitLock(30000); try { return fn(); } finally { l.releaseLock(); } }
 function rev_() { return Number(PropertiesService.getScriptProperties().getProperty('rev') || 0); }

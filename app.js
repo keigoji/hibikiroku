@@ -35,7 +35,31 @@ function mapLink(e) {
   const q = e.lat != null ? `${e.lat},${e.lng}` : e.place;
   return q ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q) : '';
 }
-const syncNow = () => G.sync({ entries: E, status(t, err) { S.status = t; S.err = !!err; const x = $('#sync'); if (x) { x.textContent = t; x.classList.toggle('err', S.err); } }, changed() { index(); if (!$('#edit').open) render(); } });
+const syncNow = () => G.sync({ entries: E, status(t, err) { S.status = t; S.err = !!err; const x = $('#sync'); if (x) { x.textContent = t; x.classList.toggle('err', S.err); } }, changed() { index(); if (!$('#edit').open) render(); }, inbox });
+
+/* ---------- ショートカットから届いた写真 ---------- */
+async function inbox() {
+  let list, n = 0;
+  try { list = await G.call('listInbox'); } catch (x) { if (/不明な操作/.test(x.message)) return 0; throw x; } // Google側が古いコードのとき
+  for (const name of list) {
+    if ($('#edit').open) break; // 書いている途中の日記を上書きしない
+    const id = name.replace(/\.\w+$/, ''), d = id.slice(2, 10), date = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+    if (ymd(parse(date)) !== date) continue;
+    let m = [...E.values()].flatMap(e => e.deleted ? [] : e.media).find(x => x.id === id);
+    if (!m) {
+      const got = await G.call('claimInbox', { name, dev: device }); if (!got) continue;
+      const tmp = { media: [] };
+      try { await addFile(tmp, new File([G.fromB64(got.b64)], name, { type: got.mime }), id); } catch (x) { console.error(name, x); continue; }
+      if ($('#edit').open) { await db.del('outbox', id); break; }
+      [m] = tmp.media; const a = byDate.get(date), auto = 'auto-' + d;
+      const e = a ? structuredClone(a[a.length - 1]) : { id: E.has(auto) ? 'e-' + crypto.randomUUID() : auto, date, time: '', text: '', weather: '', mood: '', temp: null, place: '', media: [], created: new Date().toISOString() };
+      e.media.push(m); await saveEntry(e); n++;
+    }
+    await G.call('doneInbox', { name, keep: !!m.orig });
+  }
+  if (n) toast(`写真 ${n}枚を日記に貼りました`);
+  return n;
+}
 
 /* ---------- 写真・動画 ---------- */
 let urls = new Map();
@@ -109,8 +133,8 @@ const canvasJpeg = (src, w, h, max, q) => new Promise((ok, ng) => {
   c.toBlob(b => b ? b.arrayBuffer().then(buf => ok({ buf, w: c.width, h: c.height })) : ng(new Error('画像を変換できません')), 'image/jpeg', q);
 });
 const MAXV = 30 * 1024 * 1024;
-async function addFile(e, f) {
-  const id = 'm-' + crypto.randomUUID(), url = URL.createObjectURL(f); let rec;
+async function addFile(e, f, given) { // given: ショートカットから届いた写真のID（元の写真はもうドライブにある）
+  const id = given || 'm-' + crypto.randomUUID(), url = URL.createObjectURL(f); let rec;
   try {
     if (f.type.startsWith('video/')) {
       if (f.size > MAXV) throw new Error(`動画が大きすぎます（${Math.round(f.size / 1048576)}MB）。30MBまで、目安は20秒前後です`);
@@ -123,7 +147,7 @@ async function addFile(e, f) {
       const m = { id, type: 'image', mime: 'image/jpeg', w: a.w, h: a.h };
       if (keepOrig && f.size <= MAXV && f.type.startsWith('image/')) { // 元のファイルは送信が済むまで端末で預かり、その後はドライブだけに置く
         m.orig = { mime: f.type, size: f.size, w: im.naturalWidth, h: im.naturalHeight };
-        await db.put('outbox', { id: 'orig-' + id, kind: 'orig', name: G.origName(m), mime: f.type, buf: await f.arrayBuffer() });
+        if (!given) await db.put('outbox', { id: 'orig-' + id, kind: 'orig', name: G.origName(m), mime: f.type, buf: await f.arrayBuffer() });
       } else if (keepOrig) toast('この写真は大きすぎるため、縮小版だけを残します');
       await db.put('media', { id, mime: 'image/jpeg', buf: a.buf, th: b.buf, up: 0 }); e.media.push(m);
     }
@@ -198,7 +222,7 @@ function setView() {
   const c = G.connected(), live = [...E.values()].filter(e => !e.deleted), ys = [...new Set(live.map(e => e.date.slice(0, 4)))].sort().reverse();
   return `<h2>記録</h2><section><p>日記 ${live.length.toLocaleString()}件、写真と動画 ${live.reduce((n, e) => n + e.media.length, 0).toLocaleString()}点</p><p id="use"></p></section>
 <h2>これまでの日記を取り込む</h2><section><p>「nikki_all.zip」を選んでください（PDFは選べません）。同じものを二度取り込んでも重複しません。</p><button class="btn go" data-act="import">ファイルを選ぶ</button><input type="file" id="imp" accept=".zip,application/zip" multiple hidden><p id="imps" role="status"></p></section>
-<h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
+<h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><details><summary>iPhoneの写真を自動で貼る（試作）</summary><p>「ショートカット」アプリからその日の写真を送ると、次に日々帳を開いたときに日記へ貼られます。</p><p id="gver"></p><button class="btn" data-act="copygas">Google用の新しいコードをコピー</button><button class="btn" data-act="copyshort">ショートカット用のURLをコピー</button></details><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
 <ol><li><button class="btn" data-act="copygas">専用コードをコピー</button></li><li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Apps Script</a> を開き、最初からある文字を消して貼り付け、保存する</li><li>上の関数名で「setup」を選んで「実行」し、許可する</li><li>「デプロイ → 新しいデプロイ → ウェブアプリ」を選ぶ。実行するユーザーは「自分」、アクセスできるユーザーは「全員」</li><li>表示されたウェブアプリのURLを下に貼る</li></ol><p>「全員」でも、コードに入っている長い合言葉がないと読めません。</p><input id="url" placeholder="ウェブアプリのURL、または接続コード" autocapitalize="off" autocomplete="off"><button class="btn go" data-act="connect">つなぐ</button><p id="cerr" class="err" role="status"></p>`}</section>
 <h2>書くとき</h2><section><label class="ck"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}>今日の日記に、場所・天気・気温を自動で入れる</label><p>天気を調べるため、おおよその位置を Open-Meteo（天気サービス）に送ります。</p><label class="ck"><input type="checkbox" id="korig" ${keepOrig ? 'checked' : ''}>写真を元の画質でも残す</label><p>元の写真はGoogleドライブの「日々帳データ」→「写真と動画」に入ります。端末には軽い縮小版だけを置きます。元の写真には、撮影場所などの情報も残ります。</p>${c ? '' : '<p class="err">Googleとつなぐまでは、元の写真も端末に置かれます。</p>'}</section>
 <h2>書き出し（控え）</h2><section><p>どのパソコンでも読める文章ファイル、写真、動画をZIPにまとめます。写真は縮小版です（元の画質はGoogleドライブにあります）。</p><div class="row"><select id="exy" aria-label="書き出す年">${ys.map(y => `<option>${y}</option>`).join('')}</select><button class="pill" data-act="export" ${ys.length ? '' : 'disabled'} style="white-space:nowrap">この年を書き出す</button></div><p id="exs" role="status"></p></section>`;
@@ -209,6 +233,7 @@ function render() {
   $('#write').hidden = S.tab === 'set' || S.tab === 'find';
   const v = $('#view'); v.innerHTML = { day: dayView, cal: calView, find: findView, set: setView }[S.tab](); fillImgs(v);
   if (S.tab === 'find') hits();
+  const dt = $('#view details'); if (dt) dt.ontoggle = async () => { const g = $('#gver'); if (!dt.open) return; g.textContent = '確認中'; try { const v = (await G.call('ping')).v || 1; g.textContent = v >= 2 ? 'Google側は新しいコードです。' : 'Google側のコードが古いため、先に貼り替えが必要です。'; g.className = v >= 2 ? '' : 'err'; } catch (x) { g.textContent = x.message; } };
   if (S.tab === 'set') navigator.storage?.estimate?.().then(async x => { const u = $('#use'), p = await navigator.storage.persisted?.(); if (u) u.textContent = `端末での使用量 ${Math.round(x.usage / 1048576)}MB${p ? '（消えにくい設定です）' : ''}`; });
 }
 function show(tab, o = {}) {
@@ -375,7 +400,7 @@ const ACT = {
   async cals() { const b = $('#cals'); b.textContent = '読み込み中'; try { const cs = await G.call('calendars'); b.innerHTML = cs.map(c => `<label class="ck"><input type="checkbox" value="${esc(c.id)}" ${(calIds.length ? calIds.includes(c.id) : c.on) ? 'checked' : ''}>${esc(c.name)}</label>`).join(''); b.onchange = async () => { const ids = $$('input:checked', b).map(x => x.value); calIds = ids.length ? ids : ['none']; await db.setMeta('calIds', calIds); ACT.recal(); }; } catch (x) { b.textContent = x.message; } },
   async recal() { calMem.clear(); await db.put('cal', (await db.all('cal')).map(x => ({ ...x, at: 0 }))); },
   async copygas() {
-    let k = await db.meta('newkey'); if (!k) { k = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join(''); await db.setMeta('newkey', k); }
+    let k = G.getConf()?.key || await db.meta('newkey'); if (!k) { k = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join(''); await db.setMeta('newkey', k); }
     const code = (await (await fetch('gas/Code.gs')).text()).replace('__KEY__', k); await copy(code, 'コードをコピーしました');
   },
   async connect() {
@@ -385,6 +410,7 @@ const ACT = {
     try { await G.call('ping', {}, { url, key }); } catch (x) { er.textContent = 'つながりません：' + x.message; return; }
     await G.setConf({ url, key }); render(); syncNow();
   },
+  copyshort: async () => copy(await G.shortcutUrl(), 'ショートカット用のURLをコピーしました'),
   copyconn: () => { const c = G.getConf(); copy(c.url + '#' + c.key, '接続コードをコピーしました。人に見せないでください'); },
   async off() { if (!confirm('この端末の接続をやめますか？ 日記は端末にもGoogleドライブにも残ります。')) return; await G.setConf(null); calMem.clear(); render(); },
   export: () => exportYear($('#exy').value).catch(x => { $('#exs').textContent = x.message; })

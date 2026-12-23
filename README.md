@@ -11,3 +11,6 @@
 試験: `node test/e2e.mjs <取り込みZIPのフォルダ> <画面写真の保存先>`
 
 昔の小さな写真（200px）は、開いたときだけ `enhance.js` で4倍に拡大する。保存データは変えない。重み `fsrcnn.bin` は [Saafke/FSRCNN_Tensorflow](https://github.com/Saafke/FSRCNN_Tensorflow) の FSRCNN_x4 を抜き出したもの（Apache License 2.0、`LICENSE-FSRCNN.txt`）。
+
+## ショートカットからの写真
+iPhoneの「ショートカット」が `…/exec?add=<鍵>` に `{"photo": "<Base64>", "date": "2026-12-23"（省略時は今日）}` を1枚ずつPOSTする。鍵は合言葉から作った別物で、写真を入れることしかできない。写真はドライブの「受け取り箱」に入り、次に日々帳を開いた端末がその日の日記に貼る。`Code.gs` は「デプロイを管理 → 編集 → 新バージョン」で更新する（新しいデプロイにするとURLが変わる）。
