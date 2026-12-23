@@ -6,14 +6,17 @@
 const KEY = '__KEY__';
 const TZ = 'Asia/Tokyo';
 const FOLDER = '日々帳データ';
-const CODE_VERSION = 2;
+const CODE_VERSION = 3;
 
-/** 最初に一度だけ実行（権限の許可とフォルダ作成） */
+/** 最初と、コードを貼り替えたときに実行（権限の許可、フォルダ作成、ニュースの予約） */
 function setup() {
   folder_('');
   CalendarApp.getAllCalendars().length;
   Maps.newGeocoder();
-  Logger.log('準備ができました。次は「デプロイ → 新しいデプロイ → ウェブアプリ」です。');
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'collectNews').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('collectNews').timeBased().everyHours(1).create();
+  collectNews();
+  Logger.log('準備ができました。次は「デプロイ」です。初めてなら「新しいデプロイ → ウェブアプリ」、貼り替えなら「デプロイを管理 → 鉛筆 → 新バージョン」。');
 }
 
 function doGet() { return ContentService.createTextOutput('日々帳は動いています。'); }
@@ -73,6 +76,12 @@ const ACTIONS = {
   putArchive: q => put_('取り込んだ日記', name_(q.name), 'application/zip', q.b64),
   getArchive: q => get_('取り込んだ日記', name_(q.name)),
   listArchives: () => { const r = [], it = folder_('取り込んだ日記').getFiles(); while (it.hasNext()) r.push(it.next().getName()); return r.sort(); },
+
+  news: q => {
+    const days = {}, it = folder_(NEWS).getFiles();
+    while (it.hasNext()) { const f = it.next(); if (!/^\d{4}\.json$/.test(f.getName()) || f.getName().slice(0, 4) < (q.since || '').slice(0, 4)) continue; const d = JSON.parse(f.getBlob().getDataAsString('UTF-8')); Object.keys(d).forEach(k => { if (k >= (q.since || '')) days[k] = d[k]; }); }
+    return { days: days, at: Number(PropertiesService.getScriptProperties().getProperty('newsAt') || 0) };
+  },
 
   // ショートカットから届いた写真（受け取り箱）
   listInbox: () => { const r = [], it = folder_(INBOX).getFiles(); while (it.hasNext()) r.push(it.next().getName()); return r.filter(n => /^s-\d{8}-[0-9a-f]+\.\w+$/.test(n)).sort(); },
@@ -147,6 +156,82 @@ function fromShortcut_(e) {
   } catch (err) { msg = '送れませんでした：' + (err.message || err); }
   return ContentService.createTextOutput(msg);
 }
+
+// ---------- 毎日のニュース（1時間ごとに集め、その日の3本を残す） ----------
+// 配信元の条件により個人利用に限る。
+const NEWS = 'ニュース';
+const FEEDS = [
+  { src: 'NHK', url: 'https://news.web.nhk/n-data/conf/na/rss/cat0.xml', main: true },
+  { src: 'NHK', url: 'https://news.web.nhk/n-data/conf/na/rss/cat5.xml' },
+  { src: 'Yahoo!ニュース', url: 'https://news.yahoo.co.jp/rss/topics/top-picks.xml', main: true },
+  { src: 'Yahoo!ニュース', url: 'https://news.yahoo.co.jp/rss/topics/business.xml' }
+];
+const ECONOMY = /日銀|円安|円高|円相場|株価|株式|平均株|利上げ|利下げ|金利|金融|物価|インフレ|GDP|予算|減税|増税|税制|税収|関税|賃上げ|賃金|雇用|年金|決算|利益|赤字|買収|提携|統合|再編|上場|倒産|破綻|値上げ|値下げ|原油|ガソリン|電気代|為替|経済|景気|市場|投資|貿易|輸出|輸入|生産|価格|半導体/;
+const MACRO = /日銀.*(決定|利上げ|利下げ|据え置)|利上げ|利下げ|予算案|関税|GDP|最高値|暴落|急落|急騰|過去最大|過去最高|過去最低|歴史的|経済対策|増税|減税/;
+const BIG = /成立|可決|首相|内閣|衆院選|参院選|総選挙|大統領|震度|地震|津波|戦争|停戦|攻撃|テロ|感染拡大|ノーベル賞|特別警報/;
+const MINOR = /小幅な|様子見|天気|気温|さん死去|ドラマ|映画|俳優|女優|タレント|アイドル|熱愛|結婚|優勝|勝利|敗れ|本塁打|選手|試合|W杯/;
+const CRIME = /逮捕|起訴|容疑|盗撮|遺体|懲戒|停職|書類送検|あおり運転/;
+
+function collectNews() {
+  const now = new Date(), today = Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), seen = [];
+  let ok = 0;
+  FEEDS.forEach(f => {
+    try {
+      const r = UrlFetchApp.fetch(f.url, { muteHttpExceptions: true });
+      if (r.getResponseCode() !== 200) throw new Error(r.getResponseCode());
+      const list = parseRss_(r.getContentText('UTF-8')); if (list.length) ok++;
+      list.forEach((x, i) => { if (Utilities.formatDate(x.at, TZ, 'yyyy-MM-dd') === today) seen.push(Object.assign(x, { src: f.src, main: !!f.main, pt: f.main ? Math.max(2, 12 - i) : Math.max(1, 6 - i * 0.5) })); });
+    } catch (e) { Logger.log(f.url + ' ' + e); }
+  });
+  if (!ok) return;
+  locked_(() => {
+    const all = readNews_('候補.json'), groups = all[today] || [];
+    groups.forEach(g => { g.now = {}; });
+    seen.forEach(x => {
+      let g = groups.filter(g => g.titles.some(t => alike_(t, x.title)))[0];
+      if (!g) { g = { titles: [], best: 0, hours: 0, now: {} }; groups.push(g); }
+      if (g.titles.indexOf(x.title) < 0) g.titles.push(x.title);
+      const k = x.src + (x.main ? '主' : '経'); g.now[k] = Math.max(g.now[k] || 0, x.pt);
+      if (x.main) g.main = true; else g.eco = true;
+      if (!g.title || (x.src === 'NHK' && g.src !== 'NHK')) { g.title = x.title; g.desc = x.desc; g.link = x.link; g.src = x.src; }
+    });
+    groups.forEach(g => { const s = Object.keys(g.now).reduce((n, k) => n + g.now[k], 0); if (s) { g.best = Math.max(g.best, s); g.hours++; } delete g.now; });
+    const y = Utilities.formatDate(new Date(now.getTime() - 864e5), TZ, 'yyyy-MM-dd');
+    const before = readNews_(y.slice(0, 4) + '.json')[y] || [], file = today.slice(0, 4) + '.json', book = readNews_(file);
+    const picks = pickNews_(groups, before);
+    if (picks.length) { book[today] = picks; writeNews_(file, book); }
+    writeNews_('候補.json', { [today]: groups });
+    PropertiesService.getScriptProperties().setProperty('newsAt', String(now.getTime()));
+  });
+}
+/** 経済を2本まで、残りは世の中の大きな話題。合計3本まで */
+function pickNews_(groups, before) {
+  const score = g => g.best + Math.min(g.hours, 6) * 0.7 - (before.some(b => g.titles.some(t => alike_(t, b.title))) ? 6 : 0) - (g.titles.some(t => MINOR.test(t)) ? 10 : 0) + (g.titles.some(t => MACRO.test(t)) ? 8 : 0);
+  const eco = g => g.eco && g.titles.some(t => ECONOMY.test(t)), by = f => (a, b) => f(b) - f(a), out = [];
+  const add = (g, kind) => out.push({ kind: kind, title: g.title, desc: g.desc, link: g.link, src: g.src });
+  // 同じ会社や人の話が並ばないよう、カタカナの名前が重なる2本目は避ける
+  const names = g => g.titles.join(' ').match(/[\u30a1-\u30fa\u30fc]{3,}/g) || [], e = [];
+  groups.filter(eco).sort(by(score)).forEach(g => { if (e.length < 2 && !e.some(x => names(x).some(n => names(g).indexOf(n) >= 0))) e.push(g); });
+  e.forEach(g => add(g, '経済'));
+  const big = g => score(g) + (g.titles.some(t => BIG.test(t)) ? 4 : 0) - (g.titles.some(t => CRIME.test(t)) ? 6 : 0);
+  groups.filter(g => g.main && e.indexOf(g) < 0).sort(by(big)).slice(0, 3 - Math.max(e.length, 1)).forEach(g => add(g, '話題'));
+  return out;
+}
+function parseRss_(xml) {
+  const un = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return (xml.match(/<item[\s>][\s\S]*?<\/item>/g) || []).map(i => {
+    const v = t => { const m = new RegExp('<' + t + '[^>]*>([\\s\\S]*?)</' + t + '>').exec(i); return m ? un(m[1]) : ''; };
+    return { title: v('title').slice(0, 120), desc: v('description').slice(0, 200), link: v('link').replace(/\?source=rss$/, ''), at: new Date(v('pubDate')) };
+  }).filter(x => x.title && /^https:\/\//.test(x.link) && !isNaN(x.at));
+}
+/** 見出しが同じ話題か（漢字・カタカナ・英数字の2文字の並びの重なりで見る） */
+function alike_(a, b) {
+  const g = s => { const r = {}; (s.normalize('NFKC').match(/[\u4e00-\u9fff々]+|[\u30a1-\u30fa\u30fc]+|[A-Za-z]+|\d+/g) || []).forEach(w => { for (let i = 0; i < w.length - 1; i++) r[w.slice(i, i + 2)] = 1; }); return Object.keys(r); };
+  const x = g(a), y = g(b), n = x.filter(k => y.indexOf(k) >= 0).length;
+  return a === b || (n >= 3 && n / Math.min(x.length, y.length) >= 0.4);
+}
+function readNews_(name) { const f = find_(NEWS, name); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : {}; }
+function writeNews_(name, o) { const s = JSON.stringify(o, null, 1), f = find_(NEWS, name); if (f) f.setContent(s); else folder_(NEWS).createFile(name, s, 'application/json'); }
 
 function locked_(fn) { const l = LockService.getScriptLock(); l.waitLock(30000); try { return fn(); } finally { l.releaseLock(); } }
 function rev_() { return Number(PropertiesService.getScriptProperties().getProperty('rev') || 0); }

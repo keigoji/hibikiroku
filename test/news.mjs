@@ -1,0 +1,26 @@
+// 毎日のニュース: node test/news.mjs <画面写真の保存先>
+import { createRequire } from 'node:module'; import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert';
+import { makeGas } from './gas-mock.mjs';
+const { chromium, devices } = createRequire('/')('playwright'), root = path.resolve(import.meta.dirname, '..'), out = process.argv[2], key = 'd'.repeat(64), gas = makeGas(key), ok = m => console.log('OK', m), errs = [];
+const today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10), last = +today.slice(0, 4) - 1 + today.slice(4);
+const rss = (a, d = new Date()) => `<?xml version="1.0"?><rss><channel><title>x</title>${a.map((t, i) => `<item><title><![CDATA[${t}]]></title><link>https://example.com/${encodeURIComponent(t)}?source=rss</link><pubDate>${(t.startsWith('昨日') ? new Date(Date.now() - 864e5) : d).toUTCString()}</pubDate><description>${t}の説明 &amp;lt;img src=x onerror=alert(1)&amp;gt;</description></item>`).join('')}</channel></rss>`;
+let F = { 'rss/cat0.xml': rss(['昨日の大ニュース', '人気俳優が結婚を発表', '臨時国会で防災庁設置法が成立', '東海自動車と北陸重工が経営統合へ']), 'rss/cat5.xml': rss(['円相場 小幅な値動き 様子見', '東海自動車と北陸重工が経営統合へ', '日銀 政策金利の利上げを決定']), 'top-picks.xml': rss(['人気俳優が結婚', '防災庁設置法 国会で成立', '東海自動車 北陸重工と統合']), 'business.xml': rss(['東海自動車 北陸重工と統合']) };
+gas.feeds.get = u => F[Object.keys(F).find(k => u.endsWith(k))];
+const call = (action, p = {}) => JSON.parse(gas.post(JSON.stringify({ key, action, ...p }))).data;
+gas.run('setup()'); gas.run('setup()'); assert.equal(gas.trig.length, 1);
+let a = call('news').days[today]; assert.deepEqual(a.map(x => x.kind), ['経済', '経済', '話題']); assert.deepEqual(new Set(a.slice(0, 2).map(x => x.title)), new Set(['東海自動車と北陸重工が経営統合へ', '日銀 政策金利の利上げを決定'])); assert.match(a[2].title, /防災庁/); assert(!a[0].link.includes('?')); ok('経済2本と大きな話題1本。同じ話題は1本にまとまる');
+const F0 = F; F = {}; gas.run('collectNews()'); assert.deepEqual(call('news').days[today], a); F = { 'rss/cat0.xml': rss(['昨日の大ニュース']) }; gas.run('collectNews()'); assert.deepEqual(call('news').days[today], a); F = F0; ok('配信が止まっても、選んだニュースは消えない');
+const dir = Object.values(gas.byId).find(f => f.name === 'ニュース'); dir.createFile(last.slice(0, 4) + '.json', JSON.stringify({ [last]: [{ kind: '経済', title: '去年のできごと', desc: '', link: 'javascript:alert(1)', src: 'NHK' }] }), 'application/json');
+const srv = http.createServer((q, r) => { const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[path.extname(f)] || 'text/plain' }); r.end(fs.readFileSync(f)); }).listen(0), b = await chromium.launch();
+try {
+  const c = await b.newContext({ ...devices['iPhone 14'], defaultBrowserType: undefined, timezoneId: 'Asia/Tokyo', locale: 'ja-JP', serviceWorkers: 'block' }); let old = true;
+  await c.route('https://script.google.com/**', r => { const q = r.request().postDataJSON(); let s = gas.post(r.request().postData()); if (old && q.action === 'news') s = '{"ok":false,"error":"不明な操作です"}'; if (old && q.action === 'ping') s = '{"ok":true,"data":{"rev":0}}'; return r.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'application/json', body: s }); });
+  const p = await c.newPage(); p.on('pageerror', e => errs.push(e.message)); p.on('dialog', d => { errs.push('dialog'); d.accept(); }); await p.goto(`http://localhost:${srv.address().port}/`);
+  const tab = n => p.click(`nav button:text-is("${n}")`), synced = () => p.waitForFunction(() => /同期ずみ|できていません/.test(document.querySelector('#sync')?.textContent)).then(async () => assert.equal(await p.textContent('#sync'), '同期ずみ'));
+  await tab('設定'); await p.fill('#url', 'https://script.google.com/macros/s/T/exec#' + key); await p.click('[data-act=connect]'); await p.waitForSelector('#sync'); await synced(); await p.waitForFunction(() => /貼り替えが必要/.test(document.querySelector('#gver').textContent)); ok('古いコードのままでも同期は動き、貼り替えを案内する');
+  old = false; await p.click('[data-act=sync]'); await p.waitForTimeout(1000); await synced(); await tab('設定'); await p.waitForFunction(() => /に更新/.test(document.querySelector('#gver').textContent)); await tab('日記'); assert.equal(await p.locator('.yr').first().locator('.news details').count(), 3);
+  await p.locator('.news summary').first().click(); await p.screenshot({ path: out + '/news.png' }); assert.match(await p.locator('.news p a').first().getAttribute('href'), /^https:/); assert.equal(await p.locator('#view a[href^="javascript"]').count(), 0); ok('今日の欄に3本出る・押すと概要');
+  await p.click('#write'); await p.waitForSelector('#et'); assert.equal(await p.inputValue('#et'), ''); await p.fill('#et', '本文'); await p.click('#done'); await p.waitForSelector('#edit', { state: 'hidden' }); await p.waitForTimeout(800); assert.match(await p.textContent('#view'), /本文/); ok('本文には混ざらない');
+  await p.reload(); await p.waitForSelector('.news'); await tab('カレンダー'); await p.fill('#mon', last.slice(0, 7)); await p.click(`[data-day="${last}"]`); assert.match(await p.textContent('.yr'), /去年のできごと/); ok('去年のニュースも同じ日に残る');
+  assert.deepEqual(errs, []); ok('画面エラーなし');
+} catch (e) { console.error('NG', e, errs); process.exitCode = 1; } finally { await b.close(); srv.close(); }

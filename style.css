@@ -71,6 +71,13 @@ section p{margin:4px 0 10px;font-size:15px;color:var(--sub)}
 .btn.go{background:var(--main);border-color:var(--main);color:var(--on);font-weight:700;text-align:center}
 .btn.bad{color:var(--hot)}
 .err{color:var(--hot)!important}
+
+.news{margin-top:14px;padding:8px 12px;border-radius:8px;background:var(--card);font-size:15px;line-height:1.55}
+.news h3{margin:0;font-size:13px;font-weight:500;color:var(--sub)}
+.news details{margin:0;border-top:1px solid var(--line)}.news h3+details{border-top:0}
+.news summary{color:var(--ink);list-style:none;min-height:44px;padding:9px 0}.news summary::-webkit-details-marker{display:none}
+.news b{margin-right:8px;font-size:13px;color:var(--main)}
+.news p{margin:0 0 10px;color:var(--sub);font-size:14px}.news a{color:var(--main)}
 details{margin:10px 0}summary{min-height:44px;padding:8px 0;cursor:pointer;color:var(--main)}
 ol{padding-left:1.4em;font-size:15px;margin:8px 0}ol li{margin:6px 0}
 label.ck{display:flex;gap:10px;align-items:center;min-height:44px}label.ck input{width:22px;height:22px;min-height:0;accent-color:var(--main)}

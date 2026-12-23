@@ -16,9 +16,9 @@ const resync = async p => { await tab(p, '設定'); await p.click('[data-act=syn
 const files = n => (Object.values(gas.byId).find(f => f.name === n)?.files || []).filter(f => !f.trashed);
 const today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10), big = fs.readFileSync(out + '/big.jpg'), small = fs.readFileSync(out + '/small.jpg');
 try {
-  const p = await device(); await p.click('summary'); await p.waitForFunction(() => /新しいコードです/.test(document.querySelector('#gver').textContent));
+  const p = await device(); await p.waitForFunction(() => /新しいコードです/.test(document.querySelector('#gver').textContent));
   await p.click('[data-act=copygas]'); await p.waitForTimeout(200); assert((await p.evaluate(() => navigator.clipboard.readText())).includes(`KEY = '${key}'`)); ok('貼り直し用コードは同じ合言葉のまま');
-  await p.click('[data-act=copyshort]'); await p.waitForTimeout(200); const token = new URL(await p.evaluate(() => navigator.clipboard.readText())).searchParams.get('add'); await p.screenshot({ path: out + '/short.png', fullPage: true });
+  await p.click('summary'); await p.click('[data-act=copyshort]'); await p.waitForTimeout(200); const token = new URL(await p.evaluate(() => navigator.clipboard.readText())).searchParams.get('add'); await p.screenshot({ path: out + '/short.png', fullPage: true });
   assert.notEqual(token, key); assert.match(gas.post(JSON.stringify({ key: token, action: 'pull' })), /合言葉/); assert.match(gas.add('x', { photo: 'AAAA' }), /URLが正しくありません/); assert.match(gas.add(token, { photo: 'AAAA' }), /写真として読めません/); assert.match(gas.add(token, {}), /写真が入っていません/); assert.match(gas.add(token, { photo: 'x', date: 'きのう' }), /日付は/); ok('専用の鍵では日記を読めない・誤りを知らせる');
   const lines = big.toString('base64').replace(/.{76}/g, '$&\r\n');
   assert.match(gas.add(token, { photo: lines }), /写真を送りました/); assert.match(gas.add(token, { photo: lines }), /もう入っています/); assert.match(gas.add(token, { photo: small.toString('base64'), date: '2025/3/5' }), /03\/05/);

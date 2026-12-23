@@ -35,7 +35,22 @@ function mapLink(e) {
   const q = e.lat != null ? `${e.lat},${e.lng}` : e.place;
   return q ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q) : '';
 }
-const syncNow = () => G.sync({ entries: E, status(t, err) { S.status = t; S.err = !!err; const x = $('#sync'); if (x) { x.textContent = t; x.classList.toggle('err', S.err); } }, changed() { index(); if (!$('#edit').open) render(); }, inbox });
+const syncNow = () => G.sync({ entries: E, status(t, err) { S.status = t; S.err = !!err; const x = $('#sync'); if (x) { x.textContent = t; x.classList.toggle('err', S.err); } }, changed() { index(); if (!$('#edit').open) render(); }, inbox, news: loadNews });
+
+/* ---------- その日のニュース ---------- */
+const news = new Map();
+async function openNews() { for (const k of await db.keys('meta')) if (/^news-\d{4}$/.test(k)) for (const [d, a] of Object.entries(await db.meta(k, {}))) news.set(d, a); }
+async function saveNews(days) {
+  const by = {}; for (const [d, a] of Object.entries(days)) { if (!/^\d{4}-\d\d-\d\d$/.test(d) || !Array.isArray(a) || JSON.stringify(news.get(d)) === JSON.stringify(a)) continue; news.set(d, a); by[d.slice(0, 4)] = 1; }
+  for (const y of Object.keys(by)) await db.setMeta('news-' + y, Object.fromEntries([...news].filter(([d]) => d.startsWith(y))));
+  return Object.keys(by).length;
+}
+async function loadNews() {
+  const last = await db.meta('newsLast'), t = today(); let r;
+  try { r = await G.call('news', last ? { since: addDays(last, -2) } : {}); } catch (x) { if (/不明な操作/.test(x.message)) return 0; throw x; }
+  const n = await saveNews(r.days); await db.setMeta('newsAt', r.at); if (r.at) await db.setMeta('newsLast', t); return n;
+}
+const newsHtml = d => news.has(d) ? `<div class="news"><h3>この日のニュース</h3>${news.get(d).map(x => `<details><summary><b>${esc(x.kind)}</b>${esc(x.title)}</summary><p>${esc(x.desc)} ${safeUrl(x.link) ? `<a href="${esc(safeUrl(x.link))}" target="_blank" rel="noopener">${esc(x.src)}の記事</a>` : esc(x.src)}</p></details>`).join('')}</div>` : '';
 
 /* ---------- ショートカットから届いた写真 ---------- */
 async function inbox() {
@@ -188,7 +203,7 @@ function dayView() {
   const rows = ys.filter(y => !leap || isLeap(y)).map(y => {
     const k = `${y}-${md}`, a = byDate.get(k) || [], n = y0 - y, ago = n === 0 ? wd(k) + '曜日' : n > 0 ? n + '年前' : -n + '年後';
     const seen = a.some(e => e.events?.length), ev = eventsOn(k).length || !seen ? eventsOn(k) : a.find(e => e.events?.length).events;
-    return `<div class="yr ${n === 1 ? 'last' : ''}" id="y${y}"><div><b>${y}</b><span class="ago">${ago}${n ? '<br>' + wd(k) + '曜日' : ''}</span></div><div>${evList(ev)}${a.map(entryHtml).join('') || `<button class="pill" data-new="${k}">${n === 0 ? 'この日の日記を書く' : '記録なし・書き足す'}</button>`}</div></div>`;
+    return `<div class="yr ${n === 1 ? 'last' : ''}" id="y${y}"><div><b>${y}</b><span class="ago">${ago}${n ? '<br>' + wd(k) + '曜日' : ''}</span></div><div>${evList(ev)}${a.map(entryHtml).join('') || `<button class="pill" data-new="${k}">${n === 0 ? 'この日の日記を書く' : '記録なし・書き足す'}</button>`}${newsHtml(k)}</div></div>`;
   });
   const t = today();
   return `<header class="d"><button class="ic" data-go="-1" aria-label="前の日">‹</button><h1>${+md.slice(0, 2)}月${+md.slice(3)}日<small>${wd(d)}</small></h1><button class="ic" data-go="1" aria-label="次の日">›</button></header>${d !== t ? `<div class="mid"><button class="pill" data-today>今日へ戻る</button></div>` : ''}${E.size ? '' : '<p class="none">これまでの日記は「設定」から取り込めます。</p>'}${ys.length > 1 ? `<div class="jump">${ys.filter(y => y < y0 && byDate.has(`${y}-${md}`)).map(y => `<button class="pill ${y0 - y === 1 ? 'on' : ''}" data-jump="${y}">${y0 - y}年前</button>`).join('')}</div>` : ''}${rows.join('')}`;
@@ -222,7 +237,7 @@ function setView() {
   const c = G.connected(), live = [...E.values()].filter(e => !e.deleted), ys = [...new Set(live.map(e => e.date.slice(0, 4)))].sort().reverse();
   return `<h2>記録</h2><section><p>日記 ${live.length.toLocaleString()}件、写真と動画 ${live.reduce((n, e) => n + e.media.length, 0).toLocaleString()}点</p><p id="use"></p></section>
 <h2>これまでの日記を取り込む</h2><section><p>「nikki_all.zip」を選んでください（PDFは選べません）。同じものを二度取り込んでも重複しません。</p><button class="btn go" data-act="import">ファイルを選ぶ</button><input type="file" id="imp" accept=".zip,application/zip" multiple hidden><p id="imps" role="status"></p></section>
-<h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><details><summary>iPhoneの写真を自動で貼る（試作）</summary><p>「ショートカット」アプリからその日の写真を送ると、次に日々帳を開いたときに日記へ貼られます。</p><p id="gver"></p><button class="btn" data-act="copygas">Google用の新しいコードをコピー</button><button class="btn" data-act="copyshort">ショートカット用のURLをコピー</button></details><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
+<h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><p id="gver"></p><button class="btn" data-act="copygas">Google用の新しいコードをコピー</button><details><summary>iPhoneの写真を自動で貼る（試作）</summary><p>「ショートカット」アプリからその日の写真を送ると、次に日々帳を開いたときに日記へ貼られます。</p><button class="btn" data-act="copyshort">ショートカット用のURLをコピー</button></details><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
 <ol><li><button class="btn" data-act="copygas">専用コードをコピー</button></li><li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Apps Script</a> を開き、最初からある文字を消して貼り付け、保存する</li><li>上の関数名で「setup」を選んで「実行」し、許可する</li><li>「デプロイ → 新しいデプロイ → ウェブアプリ」を選ぶ。実行するユーザーは「自分」、アクセスできるユーザーは「全員」</li><li>表示されたウェブアプリのURLを下に貼る</li></ol><p>「全員」でも、コードに入っている長い合言葉がないと読めません。</p><input id="url" placeholder="ウェブアプリのURL、または接続コード" autocapitalize="off" autocomplete="off"><button class="btn go" data-act="connect">つなぐ</button><p id="cerr" class="err" role="status"></p>`}</section>
 <h2>書くとき</h2><section><label class="ck"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}>今日の日記に、場所・天気・気温を自動で入れる</label><p>天気を調べるため、おおよその位置を Open-Meteo（天気サービス）に送ります。</p><label class="ck"><input type="checkbox" id="korig" ${keepOrig ? 'checked' : ''}>写真を元の画質でも残す</label><p>元の写真はGoogleドライブの「日々帳データ」→「写真と動画」に入ります。端末には軽い縮小版だけを置きます。元の写真には、撮影場所などの情報も残ります。</p>${c ? '' : '<p class="err">Googleとつなぐまでは、元の写真も端末に置かれます。</p>'}</section>
 <h2>書き出し（控え）</h2><section><p>どのパソコンでも読める文章ファイル、写真、動画をZIPにまとめます。写真は縮小版です（元の画質はGoogleドライブにあります）。</p><div class="row"><select id="exy" aria-label="書き出す年">${ys.map(y => `<option>${y}</option>`).join('')}</select><button class="pill" data-act="export" ${ys.length ? '' : 'disabled'} style="white-space:nowrap">この年を書き出す</button></div><p id="exs" role="status"></p></section>`;
@@ -233,7 +248,14 @@ function render() {
   $('#write').hidden = S.tab === 'set' || S.tab === 'find';
   const v = $('#view'); v.innerHTML = { day: dayView, cal: calView, find: findView, set: setView }[S.tab](); fillImgs(v);
   if (S.tab === 'find') hits();
-  const dt = $('#view details'); if (dt) dt.ontoggle = async () => { const g = $('#gver'); if (!dt.open) return; g.textContent = '確認中'; try { const v = (await G.call('ping')).v || 1; g.textContent = v >= 2 ? 'Google側は新しいコードです。' : 'Google側のコードが古いため、先に貼り替えが必要です。'; g.className = v >= 2 ? '' : 'err'; } catch (x) { g.textContent = x.message; } };
+  const g = $('#gver'); if (g) (async () => {
+    g.textContent = 'Google側のコードを確認中';
+    try {
+      const v = (await G.call('ping')).v || 1, at = await db.meta('newsAt', 0), old = v < 3; let t = old ? 'Google側のコードが古いため、貼り替えが必要です。' : 'Google側は新しいコードです。', bad = old;
+      if (!old && !at) { t += 'ニュースはまだ集まっていません。'; } else if (!old) { t += `ニュースは ${new Date(at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} に更新。`; if (Date.now() - at > 2 * 864e5) { t += '2日以上止まっています。'; bad = true; } }
+      g.textContent = t; g.className = bad ? 'err' : '';
+    } catch (x) { g.textContent = x.message; g.className = 'err'; }
+  })();
   if (S.tab === 'set') navigator.storage?.estimate?.().then(async x => { const u = $('#use'), p = await navigator.storage.persisted?.(); if (u) u.textContent = `端末での使用量 ${Math.round(x.usage / 1048576)}MB${p ? '（消えにくい設定です）' : ''}`; });
 }
 function show(tab, o = {}) {
@@ -371,6 +393,7 @@ async function importFiles(files) {
       const z = await readZip(f), raw = await z.read('entries.json'); if (!raw) throw new Error('日記データではありません');
       const j = JSON.parse(new TextDecoder().decode(raw)); if (j.format !== 'hibichou') throw new Error('日記データではありません');
       const es = j.entries.filter(e => /^\d{4}-\d\d-\d\d$/.test(e.date) && /^[\w-]+$/.test(e.id) && Array.isArray(e.media));
+      if (j.news) await saveNews(Object.fromEntries(Object.entries(j.news).filter(([d]) => !news.has(d))));
       ph += await G.importMedia(z, es, n => say(`${head} 写真 ${n}枚`));
       const fresh = es.filter(e => !E.has(e.id)).map(({ rev, ...e }) => ({ ...e, dirty: 1 }));
       await db.put('entries', fresh); fresh.forEach(e => E.set(e.id, e)); add += fresh.length;
@@ -385,8 +408,9 @@ async function importFiles(files) {
 }
 async function exportYear(y) {
   const out = $('#exs'), z = new ZipWriter(), es = [...E.values()].filter(e => !e.deleted && e.date.startsWith(y)).sort((a, b) => a.date + a.time < b.date + b.time ? -1 : 1); let lost = 0;
-  z.add('entries.json', JSON.stringify({ format: 'hibichou', version: 1, year: y, entries: es.map(({ dirty, rev, dev, ...e }) => e) }, null, 1));
+  z.add('entries.json', JSON.stringify({ format: 'hibichou', version: 1, year: y, news: Object.fromEntries([...news].filter(([d]) => d.startsWith(y))), entries: es.map(({ dirty, rev, dev, ...e }) => e) }, null, 1));
   z.add('日記.txt', es.map(e => `${e.date} ${[e.time, e.weather, e.temp != null ? e.temp + '℃' : '', e.place].filter(Boolean).join(' ')}\n${e.text}`).join('\n\n'));
+  if ([...news.keys()].some(d => d.startsWith(y))) z.add('ニュース.txt', [...news].filter(([d]) => d.startsWith(y)).sort().map(([d, a]) => `${d}\n${a.map(x => `・[${x.kind}] ${x.title}（${x.src}）`).join('\n')}`).join('\n\n'));
   for (const [i, e] of es.entries()) { if (i % 20 === 0) out.textContent = `まとめています ${i}/${es.length}日`; for (const m of e.media) { const r = await db.get('media', m.id) || await G.fetchMedia(m); if (r) z.add(`media/${m.id}.${G.extOf(m.mime)}`, r.buf); else lost++; } }
   const f = new File([z.blob()], `hibichou_${y}.zip`, { type: 'application/zip' }), a = document.createElement('a');
   out.innerHTML = ''; a.className = 'btn go'; a.textContent = `保存する（${Math.max(1, Math.round(f.size / 1048576))}MB）`; a.href = URL.createObjectURL(f); a.download = f.name;
@@ -455,7 +479,7 @@ addEventListener('online', syncNow);
 (async () => {
   try {
     for (const e of await db.all('entries')) E.set(e.id, e);
-    index(); await G.loadConf(); auto = await db.meta('auto', true); keepOrig = await db.meta('keepOrig', true); calIds = await db.meta('calIds', []);
+    index(); await openNews(); await G.loadConf(); auto = await db.meta('auto', true); keepOrig = await db.meta('keepOrig', true); calIds = await db.meta('calIds', []);
     device = await db.meta('device'); if (!device) await db.setMeta('device', device = crypto.randomUUID());
     show('day'); syncNow();
   } catch (x) { $('#view').textContent = '日記を開けませんでした：' + (x?.message || x); }

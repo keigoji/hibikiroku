@@ -55,7 +55,7 @@ export async function shortcutUrl() { // 写真を入れることだけができ
   const enc = s => new TextEncoder().encode(s), k = await crypto.subtle.importKey('raw', enc(conf.key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return conf.url + '?add=' + [...new Uint8Array(await crypto.subtle.sign('HMAC', k, enc('shortcut')))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-// hooks: { entries: Map, status(text, isError), changed(), inbox() }
+// hooks: { entries: Map, status(text, isError), changed(), inbox(), news() }
 export function sync(hooks) {
   if (!conf || !navigator.onLine) return Promise.resolve();
   if (running) { again = true; return running; }
@@ -65,7 +65,7 @@ export function sync(hooks) {
     finally { running = null; }
   })();
 }
-async function run({ entries, status, changed, inbox }) {
+async function run({ entries, status, changed, inbox, news }) {
   // 1. 送る
   const dirty = [...entries.values()].filter(e => e.dirty).sort((a, b) => a.date < b.date ? -1 : 1);
   for (let i = 0; i < dirty.length; i += 400) {
@@ -83,6 +83,7 @@ async function run({ entries, status, changed, inbox }) {
   for (const e of got) { const mine = entries.get(e.id); if (mine && (mine.dirty || mine.rev >= e.rev)) continue; e.dirty = 0; entries.set(e.id, e); save.push(e); }
   if (save.length) { await db.put('entries', save); changed(); }
   await db.setMeta('rev', first.rev);
+  if (await news()) changed();
   if (await inbox()) { again = true; changed(); }
   // 3. 写真・動画・取り込みファイル
   const box = await db.keys('outbox'); // 大きいので1件ずつ読む
