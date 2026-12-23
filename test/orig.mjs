@@ -1,6 +1,6 @@
-// 元の画質の保存を確かめる短い試験: node test/orig.mjs <画面写真の保存先>
+// 元の画質の保存を確かめる短い試験: node test/orig.mjs <big.jpg（4032px）と small.jpg（200px）を置いたフォルダ>
 import { createRequire } from 'node:module'; import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert';
-import { makeGas } from './gas-mock.mjs';
+import { makeGas } from './gas-mock.mjs'; import { ZipWriter } from '../zip.js';
 const { chromium, devices } = createRequire('/')('playwright'), root = path.resolve(import.meta.dirname, '..'), out = process.argv[2];
 const mt = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
 const srv = http.createServer((q, r) => { const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': mt[path.extname(f)] || 'text/plain' }); r.end(fs.readFileSync(f)); }).listen(0);
@@ -31,5 +31,10 @@ try {
   await tab(q, '設定'); await q.locator('#korig').uncheck(); await q.screenshot({ path: out + '/oset.png', fullPage: true }); const n = drive().length; await write(q, '縮小だけ', root + '/icons/512.png'); await tab(q, '設定'); await synced(q); await q.waitForTimeout(500); assert.equal(drive().length, n + 1); await q.reload(); await tab(q, '設定'); assert.equal(await q.isChecked('#korig'), false); ok('オフなら縮小版だけ・設定を覚える');
   // 削除で両方消える
   await p.reload(); await p.waitForTimeout(800); await tab(p, '日記'); await p.locator('button[data-edit]').first().click(); await p.click('#em [data-rm="0"]'); await p.waitForTimeout(300); await p.click('#done'); await p.waitForTimeout(1200); assert(!drive().some(f => f.name.endsWith('-orig.jpg'))); ok('外すとドライブの元写真もごみ箱へ');
+  // 昔の小さな写真の補正
+  const z = new ZipWriter(), old = y => `imp-${y}1223-1`; z.add('entries.json', JSON.stringify({ format: 'hibichou', entries: ['2025'].map(y => ({ id: old(y), date: y + '-12-23', time: '09:00', text: '昔の写真', media: [{ id: old(y) + '-p01', type: 'image', mime: 'image/jpeg', w: 200, h: 200, pack: y }] })) })); z.add('media/' + old('2025') + '-p01.jpg', fs.readFileSync(out + '/small.jpg')); fs.writeFileSync(out + '/nikki_t.zip', Buffer.from(await z.blob().arrayBuffer()));
+  const s = await device(false); await tab(s, '設定'); await s.setInputFiles('#imp', out + '/nikki_t.zip'); await s.waitForFunction(() => /写真 1枚を取り込みました/.test(document.querySelector('#imps')?.textContent)); await tab(s, '日記'); await s.locator('[data-ph]').first().click(); const t0 = Date.now(); await s.waitForSelector('#show img[data-sharp="1"]'); console.log('補正', Date.now() - t0, 'ms');
+  const stat = () => s.evaluate(async () => { const i = document.querySelector('#show img'); await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 50; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 50, 50); const d = x.getImageData(0, 0, 50, 50).data; return [i.naturalWidth, d.reduce((a, b) => a + b) / d.length]; });
+  const [w1, m1] = await stat(); await s.screenshot({ path: out + '/sharp.png' }); await s.click('[data-s]'); const [w0, m0] = await stat(); assert.equal(w1, 800); assert.equal(w0, 200); assert(Math.abs(m1 - m0) < 1.5, `${m1} ${m0}`); await s.click('[data-s]'); assert.equal((await stat())[0], 800); ok('昔の写真の補正と切り替え');
   assert.deepEqual(errs, []); ok('画面エラーなし');
 } catch (e) { console.error('NG', e, errs); process.exitCode = 1; } finally { await b.close(); srv.close(); }

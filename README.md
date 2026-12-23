@@ -9,3 +9,5 @@
 - 動画は1本30MBまで。写真は長辺1600pxの縮小版を端末とドライブに、元のファイルを `*-orig.*` としてドライブだけに置く（設定で切れる）。
 
 試験: `node test/e2e.mjs <取り込みZIPのフォルダ> <画面写真の保存先>`
+
+昔の小さな写真（200px）は、開いたときだけ `enhance.js` で4倍に拡大する。保存データは変えない。重み `fsrcnn.bin` は [Saafke/FSRCNN_Tensorflow](https://github.com/Saafke/FSRCNN_Tensorflow) の FSRCNN_x4 を抜き出したもの（Apache License 2.0、`LICENSE-FSRCNN.txt`）。

@@ -69,13 +69,35 @@ async function showOrig(e, m, btn, img) {
   } catch (x) { btn.textContent = '元の画質で見る'; toast('元の写真を開けません：' + x.message); }
   btn.disabled = false;
 }
+// 昔の小さな写真を、見るときだけくっきり拡大する（保存してある写真は変えない）
+let worker = null, jobs = new Map(), jobNo = 0;
+function sharpen(img) {
+  const W = img.naturalWidth, H = img.naturalHeight, px = k => { const c = document.createElement('canvas'); c.width = W * k; c.height = H * k; const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return [c, x, x.getImageData(0, 0, c.width, c.height)]; };
+  if (!worker) {
+    worker = new Worker('enhance.js', { type: 'module' });
+    worker.onmessage = ({ data }) => { const j = jobs.get(data.id); jobs.delete(data.id); if (j) data.error ? j[1](new Error(data.error)) : j[0](data.big); };
+    worker.onerror = () => { for (const j of jobs.values()) j[1](new Error('補正できません')); jobs.clear(); worker = null; };
+  }
+  const small = px(1)[2].data, [c, x, b] = px(4), id = ++jobNo;
+  return new Promise((ok, ng) => { jobs.set(id, [ok, ng]); worker.postMessage({ id, small, big: b.data, W, H }); }).then(big => { x.putImageData(new ImageData(big, W * 4, H * 4), 0, 0); return new Promise(ok => c.toBlob(ok, 'image/jpeg', .92)); });
+}
+async function showSharp(img, btn) {
+  btn.disabled = true; btn.textContent = '補正しています';
+  try {
+    await img.decode(); const plain = img.src, b = await sharpen(img); if (!btn.isConnected) return;
+    freeOrig(); const nice = origUrl = URL.createObjectURL(b); let on = true;
+    const set = () => { img.src = on ? nice : plain; img.dataset.sharp = on ? '1' : ''; btn.textContent = on ? '補正前を見る' : '補正後を見る'; };
+    btn.onclick = () => { on = !on; set(); }; set(); btn.disabled = false;
+  } catch (x) { console.error(x); btn.hidden = true; }
+}
 async function openMedia(e, i) {
   freeOrig();
   const D = $('#show'), m = e.media[i], u = await urlOf(m);
-  D.innerHTML = `<div class="top"><span>${esc(e.date.replaceAll('-', '/'))}　${i + 1} / ${e.media.length}</span><button class="ic" data-c aria-label="閉じる">×</button></div><div class="box"></div><div class="bot"><button class="ic" data-n="-1" aria-label="前へ" ${i ? '' : 'hidden'}>‹</button>${m.orig ? `<button class="og" data-o>元の画質で見る（${mb(m.orig.size)}）</button>` : '<span></span>'}<button class="ic" data-n="1" aria-label="次へ" ${i < e.media.length - 1 ? '' : 'hidden'}>›</button></div>`;
+  D.innerHTML = `<div class="top"><span>${esc(e.date.replaceAll('-', '/'))}　${i + 1} / ${e.media.length}</span><button class="ic" data-c aria-label="閉じる">×</button></div><div class="box"></div><div class="bot"><button class="ic" data-n="-1" aria-label="前へ" ${i ? '' : 'hidden'}>‹</button>${m.orig ? `<button class="og" data-o>元の画質で見る（${mb(m.orig.size)}）</button>` : m.type === 'image' && m.w * m.h <= 90000 ? '<button class="og" data-s></button>' : '<span></span>'}<button class="ic" data-n="1" aria-label="次へ" ${i < e.media.length - 1 ? '' : 'hidden'}>›</button></div>`;
   const box = $('.box', D);
   if (!u) box.textContent = 'この端末にありません。通信できるときに開いてください。';
   else { const x = document.createElement(m.type === 'video' ? 'video' : 'img'); x.src = u.full; if (m.type === 'video') { x.controls = true; x.playsInline = true; } box.append(x); }
+  const sh = $('[data-s]', D); if (sh) { if (u) showSharp($('img', box), sh); else sh.hidden = true; }
   const og = $('[data-o]', D); if (og) { if (u) og.onclick = () => showOrig(e, m, og, $('img', box)); else og.hidden = true; }
   D.onclick = ev => { if (ev.target.closest('[data-c]') || ev.target === box) D.close(); const n = ev.target.closest('[data-n]'); if (n) openMedia(e, i + +n.dataset.n); };
   D.onclose = () => { freeOrig(); D.innerHTML = ''; };
