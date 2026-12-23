@@ -90,7 +90,8 @@ dialog{border:0;padding:0;margin:0;max-width:none;max-height:none;width:100%;hei
 #show img,#show video{max-width:100%;max-height:calc(100dvh - 130px);min-width:min(100%,420px);object-fit:contain}
 #show .top{position:absolute;inset:env(safe-area-inset-top) 0 auto;display:flex;align-items:center;justify-content:space-between;padding:6px 10px}
 #show .top button,#show .bot button{color:#fff}
-#show .bot{position:absolute;inset:auto 0 env(safe-area-inset-bottom);display:flex;justify-content:space-between;padding:6px 10px}
+#show .og{border:1px solid #fff8;border-radius:99px;background:#0008;min-height:44px;padding:6px 16px;font-size:15px}
+#show .bot{align-items:center;position:absolute;inset:auto 0 env(safe-area-inset-bottom);display:flex;justify-content:space-between;padding:6px 10px}
 #toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 146px);transform:translateX(-50%);background:#1c2526;color:#fff;border-radius:10px;padding:10px 16px;font-size:15px;max-width:88vw;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.on{opacity:1}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

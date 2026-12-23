@@ -21,8 +21,13 @@ export function toB64(buf) {
   return new Promise((ok, ng) => { const f = new FileReader(); f.onload = () => ok(f.result.slice(f.result.indexOf(',') + 1)); f.onerror = () => ng(f.error); f.readAsDataURL(new Blob([buf])); });
 }
 export function fromB64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
-export const extOf = mime => ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' }[mime] || 'bin');
+export const extOf = mime => ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'image/heic': 'heic', 'image/heif': 'heif', 'image/webp': 'webp', 'image/gif': 'gif' }[mime] || 'bin');
 const fileName = m => m.id + '.' + extOf(m.mime);
+export const origName = m => m.id + '-orig.' + extOf(m.orig.mime);
+export async function fetchOrig(m) { // 元の画質。大きいので端末には残さない
+  const w = await db.get('outbox', 'orig-' + m.id); if (w) return { buf: w.buf };
+  const d = await call('getMedia', { name: origName(m) }); return d && { buf: fromB64(d.b64) };
+}
 
 // 取り込みZIPの写真だけを端末に入れる
 export async function importMedia(zip, entries, onStep) {
@@ -75,13 +80,14 @@ async function run({ entries, status, changed }) {
   if (save.length) { await db.put('entries', save); changed(); }
   await db.setMeta('rev', first.rev);
   // 3. 写真・動画・取り込みファイル
-  const box = await db.all('outbox');
+  const box = await db.keys('outbox'); // 大きいので1件ずつ読む
   for (let i = 0; i < box.length; i++) {
-    const o = box[i]; status(`写真・動画を保存中 ${i + 1}/${box.length}`);
+    const o = await db.get('outbox', box[i]); if (!o) continue; status(`写真・動画を保存中 ${i + 1}/${box.length}`);
     if (o.kind === 'media') {
       const m = await db.get('media', o.id);
       if (m) { await call('putMedia', { name: fileName(m), mime: m.mime, b64: await toB64(m.buf) }); m.up = 1; await db.put('media', m); }
-    } else if (o.kind === 'del') await call('delMedia', { name: o.name });
+    } else if (o.kind === 'orig') await call('putMedia', { name: o.name, mime: o.mime, b64: await toB64(o.buf) });
+    else if (o.kind === 'del') await call('delMedia', { name: o.name });
     else if (o.kind === 'archive') { await call('putArchive', { name: o.name, b64: await toB64(o.buf) }); await markArchive(o.name); }
     await db.del('outbox', o.id);
   }

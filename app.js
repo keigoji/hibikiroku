@@ -14,7 +14,7 @@ const WEATHER = ['', '☀️', '⛅', '☁️', '🌦️', '☔', '⛈️', '❄
 const E = new Map();              // すべての日記（端末内の控え）
 let byDate = new Map(), byMD = new Map();
 const S = { tab: 'day', date: today(), month: today().slice(0, 7), q: '', qy: '', status: '', err: false };
-let auto = true, calIds = [], device = '';
+let auto = true, keepOrig = true, calIds = [], device = '';
 
 /* ---------- 共通 ---------- */
 let tt; function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 3500); }
@@ -54,14 +54,31 @@ function fillImgs(root, one) {
     urlOf(m).then(u => { if (u?.th && im.isConnected) { im.src = u.th; im.hidden = false; } });
   }
 }
+let origUrl = '';
+const freeOrig = () => { if (origUrl) URL.revokeObjectURL(origUrl); origUrl = ''; };
+const mb = n => n < 104858 ? Math.max(1, Math.round(n / 1024)) + 'KB' : (n / 1048576).toFixed(1) + 'MB';
+async function showOrig(e, m, btn, img) {
+  btn.disabled = true; btn.textContent = '読み込み中';
+  try {
+    const r = await G.fetchOrig(m); if (!r) throw new Error('まだ届いていません');
+    if (!btn.isConnected) return;
+    const f = new File([r.buf], `${e.date}_${m.id.slice(-6)}.${G.extOf(m.orig.mime)}`, { type: m.orig.mime });
+    freeOrig(); origUrl = URL.createObjectURL(f); img.src = origUrl; img.dataset.orig = '1';
+    btn.textContent = '元の写真を保存・共有';
+    btn.onclick = () => { if (navigator.canShare?.({ files: [f] })) navigator.share({ files: [f] }).catch(() => {}); else { const a = document.createElement('a'); a.href = origUrl; a.download = f.name; a.click(); } };
+  } catch (x) { btn.textContent = '元の画質で見る'; toast('元の写真を開けません：' + x.message); }
+  btn.disabled = false;
+}
 async function openMedia(e, i) {
+  freeOrig();
   const D = $('#show'), m = e.media[i], u = await urlOf(m);
-  D.innerHTML = `<div class="top"><span>${esc(e.date.replaceAll('-', '/'))}　${i + 1} / ${e.media.length}</span><button class="ic" data-c aria-label="閉じる">×</button></div><div class="box"></div><div class="bot"><button class="ic" data-n="-1" aria-label="前へ" ${i ? '' : 'hidden'}>‹</button><span></span><button class="ic" data-n="1" aria-label="次へ" ${i < e.media.length - 1 ? '' : 'hidden'}>›</button></div>`;
+  D.innerHTML = `<div class="top"><span>${esc(e.date.replaceAll('-', '/'))}　${i + 1} / ${e.media.length}</span><button class="ic" data-c aria-label="閉じる">×</button></div><div class="box"></div><div class="bot"><button class="ic" data-n="-1" aria-label="前へ" ${i ? '' : 'hidden'}>‹</button>${m.orig ? `<button class="og" data-o>元の画質で見る（${mb(m.orig.size)}）</button>` : '<span></span>'}<button class="ic" data-n="1" aria-label="次へ" ${i < e.media.length - 1 ? '' : 'hidden'}>›</button></div>`;
   const box = $('.box', D);
   if (!u) box.textContent = 'この端末にありません。通信できるときに開いてください。';
   else { const x = document.createElement(m.type === 'video' ? 'video' : 'img'); x.src = u.full; if (m.type === 'video') { x.controls = true; x.playsInline = true; } box.append(x); }
+  const og = $('[data-o]', D); if (og) { if (u) og.onclick = () => showOrig(e, m, og, $('img', box)); else og.hidden = true; }
   D.onclick = ev => { if (ev.target.closest('[data-c]') || ev.target === box) D.close(); const n = ev.target.closest('[data-n]'); if (n) openMedia(e, i + +n.dataset.n); };
-  D.onclose = () => { D.innerHTML = ''; };
+  D.onclose = () => { freeOrig(); D.innerHTML = ''; };
   if (!D.open) D.showModal();
 }
 const canvasJpeg = (src, w, h, max, q) => new Promise((ok, ng) => {
@@ -81,7 +98,12 @@ async function addFile(e, f) {
     } else {
       const im = new Image(); im.src = url; await im.decode();
       const a = await canvasJpeg(im, im.naturalWidth, im.naturalHeight, 1600, .82), b = await canvasJpeg(im, im.naturalWidth, im.naturalHeight, 400, .8);
-      await db.put('media', { id, mime: 'image/jpeg', buf: a.buf, th: b.buf, up: 0 }); e.media.push({ id, type: 'image', mime: 'image/jpeg', w: a.w, h: a.h });
+      const m = { id, type: 'image', mime: 'image/jpeg', w: a.w, h: a.h };
+      if (keepOrig && f.size <= MAXV && f.type.startsWith('image/')) { // 元のファイルは送信が済むまで端末で預かり、その後はドライブだけに置く
+        m.orig = { mime: f.type, size: f.size, w: im.naturalWidth, h: im.naturalHeight };
+        await db.put('outbox', { id: 'orig-' + id, kind: 'orig', name: G.origName(m), mime: f.type, buf: await f.arrayBuffer() });
+      } else if (keepOrig) toast('この写真は大きすぎるため、縮小版だけを残します');
+      await db.put('media', { id, mime: 'image/jpeg', buf: a.buf, th: b.buf, up: 0 }); e.media.push(m);
     }
     await db.put('outbox', { id, kind: 'media' });
   } finally { URL.revokeObjectURL(url); }
@@ -156,8 +178,8 @@ function setView() {
 <h2>これまでの日記を取り込む</h2><section><p>「nikki_all.zip」を選んでください（PDFは選べません）。同じものを二度取り込んでも重複しません。</p><button class="btn go" data-act="import">ファイルを選ぶ</button><input type="file" id="imp" accept=".zip,application/zip" multiple hidden><p id="imps" role="status"></p></section>
 <h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
 <ol><li><button class="btn" data-act="copygas">専用コードをコピー</button></li><li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Apps Script</a> を開き、最初からある文字を消して貼り付け、保存する</li><li>上の関数名で「setup」を選んで「実行」し、許可する</li><li>「デプロイ → 新しいデプロイ → ウェブアプリ」を選ぶ。実行するユーザーは「自分」、アクセスできるユーザーは「全員」</li><li>表示されたウェブアプリのURLを下に貼る</li></ol><p>「全員」でも、コードに入っている長い合言葉がないと読めません。</p><input id="url" placeholder="ウェブアプリのURL、または接続コード" autocapitalize="off" autocomplete="off"><button class="btn go" data-act="connect">つなぐ</button><p id="cerr" class="err" role="status"></p>`}</section>
-<h2>書くとき</h2><section><label class="ck"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}>今日の日記に、場所・天気・気温を自動で入れる</label><p>天気を調べるため、おおよその位置を Open-Meteo（天気サービス）に送ります。</p></section>
-<h2>書き出し（控え）</h2><section><p>どのパソコンでも読める文章ファイル、写真、動画をZIPにまとめます。</p><div class="row"><select id="exy" aria-label="書き出す年">${ys.map(y => `<option>${y}</option>`).join('')}</select><button class="pill" data-act="export" ${ys.length ? '' : 'disabled'} style="white-space:nowrap">この年を書き出す</button></div><p id="exs" role="status"></p></section>`;
+<h2>書くとき</h2><section><label class="ck"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}>今日の日記に、場所・天気・気温を自動で入れる</label><p>天気を調べるため、おおよその位置を Open-Meteo（天気サービス）に送ります。</p><label class="ck"><input type="checkbox" id="korig" ${keepOrig ? 'checked' : ''}>写真を元の画質でも残す</label><p>元の写真はGoogleドライブの「日々帳データ」→「写真と動画」に入ります。端末には軽い縮小版だけを置きます。元の写真には、撮影場所などの情報も残ります。</p>${c ? '' : '<p class="err">Googleとつなぐまでは、元の写真も端末に置かれます。</p>'}</section>
+<h2>書き出し（控え）</h2><section><p>どのパソコンでも読める文章ファイル、写真、動画をZIPにまとめます。写真は縮小版です（元の画質はGoogleドライブにあります）。</p><div class="row"><select id="exy" aria-label="書き出す年">${ys.map(y => `<option>${y}</option>`).join('')}</select><button class="pill" data-act="export" ${ys.length ? '' : 'disabled'} style="white-space:nowrap">この年を書き出す</button></div><p id="exs" role="status"></p></section>`;
 }
 function render() {
   freeUrls();
@@ -255,8 +277,10 @@ ${old ? '<button type="button" class="btn bad" id="rm">この日記を消す</bu
   if (!old) { ta.focus(); if (auto && e.date === today()) place(true); }
 }
 async function dropMedia(m) {
-  await db.del('media', m.id); await db.del('outbox', m.id);
-  if (!m.pack && G.connected()) await db.put('outbox', { id: 'del-' + m.id, kind: 'del', name: m.id + '.' + G.extOf(m.mime) });
+  await db.del('media', m.id); await db.del('outbox', m.id); await db.del('outbox', 'orig-' + m.id);
+  if (m.pack || !G.connected()) return;
+  await db.put('outbox', { id: 'del-' + m.id, kind: 'del', name: m.id + '.' + G.extOf(m.mime) });
+  if (m.orig) await db.put('outbox', { id: 'del-orig-' + m.id, kind: 'del', name: G.origName(m) });
 }
 function voice(btn, ta, insert, st) {
   if (stopVoice) return stopVoice();
@@ -367,6 +391,7 @@ $('#view').onchange = e => {
   if (t.id === 'qy') { S.qy = t.value; hits(); }
   if (t.id === 'mon' && t.value) show('cal', { month: t.value });
   if (t.id === 'auto') { auto = t.checked; db.setMeta('auto', auto); }
+  if (t.id === 'korig') { keepOrig = t.checked; db.setMeta('keepOrig', keepOrig); }
   if (t.id === 'imp') { const f = [...t.files]; t.value = ''; if (f.length) importFiles(f); }
 };
 let sx, sy; $('#view').addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
@@ -382,7 +407,7 @@ addEventListener('online', syncNow);
 (async () => {
   try {
     for (const e of await db.all('entries')) E.set(e.id, e);
-    index(); await G.loadConf(); auto = await db.meta('auto', true); calIds = await db.meta('calIds', []);
+    index(); await G.loadConf(); auto = await db.meta('auto', true); keepOrig = await db.meta('keepOrig', true); calIds = await db.meta('calIds', []);
     device = await db.meta('device'); if (!device) await db.setMeta('device', device = crypto.randomUUID());
     show('day'); syncNow();
   } catch (x) { $('#view').textContent = '日記を開けませんでした：' + (x?.message || x); }
