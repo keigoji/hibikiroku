@@ -153,7 +153,7 @@ function hits() {
 function setView() {
   const c = G.connected(), live = [...E.values()].filter(e => !e.deleted), ys = [...new Set(live.map(e => e.date.slice(0, 4)))].sort().reverse();
   return `<h2>記録</h2><section><p>日記 ${live.length.toLocaleString()}件、写真と動画 ${live.reduce((n, e) => n + e.media.length, 0).toLocaleString()}点</p><p id="use"></p></section>
-<h2>これまでの日記を取り込む</h2><section><p>「nikki_2017.zip」などを、まとめて選べます。同じものを二度取り込んでも重複しません。</p><button class="btn go" data-act="import">ファイルを選ぶ</button><input type="file" id="imp" accept=".zip,application/zip" multiple hidden><p id="imps" role="status"></p></section>
+<h2>これまでの日記を取り込む</h2><section><p>「nikki_all.zip」を選んでください（PDFは選べません）。同じものを二度取り込んでも重複しません。</p><button class="btn go" data-act="import">ファイルを選ぶ</button><input type="file" id="imp" accept=".zip,application/zip" multiple hidden><p id="imps" role="status"></p></section>
 <h2>Google（保存とカレンダー）</h2><section>${c ? `<p id="sync" class="${S.err ? 'err' : ''}">${esc(S.status || '接続ずみ')}</p><button class="btn" data-act="sync">今すぐ同期</button><button class="btn" data-act="cals">表示するカレンダーを選ぶ</button><div id="cals"></div><button class="btn" data-act="copyconn">別の端末用の接続コードをコピー</button><button class="btn bad" data-act="off">この端末の接続をやめる</button>` : `<p>自分のGoogleドライブに日記を保存し、Googleカレンダーの予定を表示します。今は<strong>この端末の中だけ</strong>に保存されています。</p>
 <ol><li><button class="btn" data-act="copygas">専用コードをコピー</button></li><li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Apps Script</a> を開き、最初からある文字を消して貼り付け、保存する</li><li>上の関数名で「setup」を選んで「実行」し、許可する</li><li>「デプロイ → 新しいデプロイ → ウェブアプリ」を選ぶ。実行するユーザーは「自分」、アクセスできるユーザーは「全員」</li><li>表示されたウェブアプリのURLを下に貼る</li></ol><p>「全員」でも、コードに入っている長い合言葉がないと読めません。</p><input id="url" placeholder="ウェブアプリのURL、または接続コード" autocapitalize="off" autocomplete="off"><button class="btn go" data-act="connect">つなぐ</button><p id="cerr" class="err" role="status"></p>`}</section>
 <h2>書くとき</h2><section><label class="ck"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}>今日の日記に、場所・天気・気温を自動で入れる</label><p>天気を調べるため、おおよその位置を Open-Meteo（天気サービス）に送ります。</p></section>
@@ -279,9 +279,21 @@ async function weather(lat, lng, date, time) {
 }
 
 /* ---------- 取り込み・書き出し ---------- */
+async function unpack(files, bad) { // 年ごとのZIPをまとめた1個のZIPなら、中身に分ける
+  const r = [];
+  for (const f of files) {
+    try {
+      const z = await readZip(f), inner = z.names.filter(n => /(^|\/)nikki_[\w-]+\.zip$/.test(n));
+      if (!inner.length) { r.push(f); continue; }
+      for (const n of inner) r.push(new File([await z.read(n)], n.split('/').pop()));
+    } catch (x) { bad.push(`${f.name}：${x.message}`); }
+  }
+  return r;
+}
 async function importFiles(files) {
   const out = $('#imps'), say = t => { if (out.isConnected) out.textContent = t; }; let add = 0, ph = 0, bad = [];
   await navigator.storage?.persist?.();
+  files = await unpack(files, bad);
   for (const [i, f] of files.entries()) {
     const head = `${i + 1}/${files.length} ${f.name}`; say(head + ' を読み込み中');
     try {

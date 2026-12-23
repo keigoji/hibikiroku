@@ -54,7 +54,8 @@ try {
   await p.context().setOffline(true); await add(p, 'Aの内容'); await p.click('#done'); await add(q, 'Bの内容'); await q.click('#done'); await tab(q, '設定'); await synced(q); await q.waitForTimeout(500);
   await p.context().setOffline(false); await p.evaluate(() => dispatchEvent(new Event('online'))); await p.waitForTimeout(2500); await tab(p, '日記'); const x = await p.textContent('#view'); assert(x.includes('Aの内容') && x.includes('Bの内容')); ok('同時編集でも両方残る');
   // 削除・年の移動
-  await p.locator('.ent:has-text("Bの内容") button[data-edit]').click(); await p.click('#rm'); await p.waitForSelector('#edit', { state: 'hidden' }); assert(!(await p.textContent('#view')).includes('Bの内容')); ok('削除');
+  await p.locator('.ent:has-text("Bの内容") button[data-edit]').click(); await p.click('#rm'); await p.waitForSelector('#edit', { state: 'hidden' }); const t0 = Date.now(); await p.waitForFunction(() => !document.querySelector('#view').textContent.includes('Bの内容'), null, { timeout: 3000 }); console.log('削除の反映', Date.now() - t0, 'ms');
+  await p.waitForTimeout(2000); assert(!(await p.textContent('#view')).includes('Bの内容')); await p.reload(); await p.waitForSelector('.yr'); await p.waitForTimeout(1000); assert(!(await p.textContent('#view')).includes('Bの内容')); ok('削除（開き直しても戻らない）');
   await add(p, '移動する日記'); await p.fill('#ed', '2025-12-22'); await p.click('#done'); await p.waitForSelector('#edit', { state: 'hidden' }); await p.waitForTimeout(2000); assert.match(await p.textContent('.yr:first-child, .yr >> nth=0'), /移動する日記/);
   const drive = Object.values(gas.byId).find(f => f.name === '日記').files.filter(f => JSON.parse(f.b).entries.some(e => e.text === '移動する日記' && !e.deleted)).map(f => f.name); assert.deepEqual(drive, ['2025.json']); ok('年をまたぐ日付変更');
   // 書き出し→再取り込み
